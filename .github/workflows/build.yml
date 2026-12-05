@@ -1,0 +1,217 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - name: Create project files
+        run: |
+          set -e
+          mkdir -p proj/app/src/main/java/ir/starmall/monitor proj/app/src/main/res/values proj/app/src/main/res/xml proj/app/src/main/res/drawable
+          cat > proj/settings.gradle <<'STARMALL_EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+          rootProject.name = "StarMall"
+          include ':app'
+          STARMALL_EOF
+          cat > proj/build.gradle <<'STARMALL_EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          STARMALL_EOF
+          cat > proj/gradle.properties <<'STARMALL_EOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          STARMALL_EOF
+          cat > proj/app/build.gradle <<'STARMALL_EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'ir.starmall.monitor'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "ir.starmall.monitor"
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+              buildTypes { release { minifyEnabled false } }
+              compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+          }
+          STARMALL_EOF
+          cat > proj/app/src/main/AndroidManifest.xml <<'STARMALL_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <application
+                  android:allowBackup="false"
+                  android:icon="@drawable/ic_launcher"
+                  android:roundIcon="@drawable/ic_launcher"
+                  android:label="@string/app_name"
+                  android:theme="@style/AppTheme"
+                  android:usesCleartextTraffic="true"
+                  android:networkSecurityConfig="@xml/network_security_config">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          STARMALL_EOF
+          cat > proj/app/src/main/java/ir/starmall/monitor/MainActivity.java <<'STARMALL_EOF'
+          package ir.starmall.monitor;
+
+          import android.annotation.SuppressLint;
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.SharedPreferences;
+          import android.graphics.Color;
+          import android.graphics.Typeface;
+          import android.net.http.SslError;
+          import android.os.Bundle;
+          import android.text.InputType;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.view.WindowManager;
+          import android.webkit.SslErrorHandler;
+          import android.webkit.WebResourceError;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.widget.Button;
+          import android.widget.EditText;
+          import android.widget.FrameLayout;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+
+          /** StarMall monitoring: a thin full-screen shell around the mobile web app served by the store computer. */
+          public class MainActivity extends Activity {
+              private static final String DEFAULT_URL = "http://100.97.71.30:8765";
+              private SharedPreferences prefs;
+              private WebView web;
+              private LinearLayout errorBox;
+              private TextView errorText;
+              private boolean failed = false;
+
+              @SuppressLint({"SetJavaScriptEnabled"})
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  prefs = getSharedPreferences("starmall", MODE_PRIVATE);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+                  FrameLayout root = new FrameLayout(this);
+                  root.setBackgroundColor(Color.parseColor("#0B1220"));
+                  web = new WebView(this);
+                  root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+                  errorBox = new LinearLayout(this);
+                  errorBox.setOrientation(LinearLayout.VERTICAL); errorBox.setGravity(Gravity.CENTER); errorBox.setPadding(48, 48, 48, 48);
+                  errorBox.setBackgroundColor(Color.parseColor("#0B1220")); errorBox.setVisibility(View.GONE);
+                  errorText = new TextView(this);
+                  errorText.setTextColor(Color.WHITE); errorText.setTextSize(16); errorText.setGravity(Gravity.CENTER); errorText.setTypeface(Typeface.DEFAULT_BOLD);
+                  errorBox.addView(errorText);
+                  Button retry = new Button(this); retry.setText("تلاش دوباره");
+                  retry.setOnClickListener(v -> load());
+                  Button change = new Button(this); change.setText("تغییر آدرس سرور");
+                  change.setOnClickListener(v -> askUrl());
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  lp.topMargin = 32; errorBox.addView(retry, lp);
+                  LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  lp2.topMargin = 12; errorBox.addView(change, lp2);
+                  root.addView(errorBox, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                  setContentView(root);
+
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);                      // login token / settings live in localStorage
+                  s.setMediaPlaybackRequiresUserGesture(false);      // live camera
+                  s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+                  s.setCacheMode(WebSettings.LOAD_DEFAULT);
+                  s.setLoadWithOverviewMode(true);
+                  web.setBackgroundColor(Color.parseColor("#0B1220"));
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
+                          if (r.isForMainFrame()) showError("اتصال به سرور برقرار نشد.\n\nمطمئن شوید Tailscale روی گوشی روشن (Connected) است و برنامهٔ استارمال روی سرور اجرا می‌شود.\n\n" + current());
+                      }
+                      @Override public void onPageFinished(WebView v, String url) { if (!failed) errorBox.setVisibility(View.GONE); }
+                      @Override public void onReceivedSslError(WebView v, SslErrorHandler h, SslError e) { h.cancel(); }
+                  });
+                  load();
+              }
+
+              private String current() { return prefs.getString("url", DEFAULT_URL); }
+
+              private void load() {
+                  failed = false; errorBox.setVisibility(View.GONE);
+                  web.loadUrl(current());
+              }
+
+              private void showError(String text) {
+                  failed = true; errorText.setText(text); errorBox.setVisibility(View.VISIBLE);
+              }
+
+              private void askUrl() {
+                  final EditText et = new EditText(this);
+                  et.setText(current()); et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI); et.setSingleLine(true);
+                  new AlertDialog.Builder(this).setTitle("آدرس سرور (مثلاً http://100.97.71.30:8765)").setView(et)
+                      .setPositiveButton("ذخیره", (d, w) -> {
+                          String u = et.getText().toString().trim();
+                          if (!u.isEmpty()) {
+                              if (!u.startsWith("http://") && !u.startsWith("https://")) u = "http://" + u;
+                              prefs.edit().putString("url", u).apply(); load();
+                          }
+                      }).setNegativeButton("انصراف", null).show();
+              }
+
+              @Override public void onBackPressed() {
+                  if (!failed && web.canGoBack()) web.goBack(); else super.onBackPressed();
+              }
+              @Override protected void onResume() { super.onResume(); web.onResume(); if (failed) load(); }
+              @Override protected void onPause() { web.onPause(); super.onPause(); }
+              @Override protected void onDestroy() { web.destroy(); super.onDestroy(); }
+          }
+          STARMALL_EOF
+          cat > proj/app/src/main/res/values/strings.xml <<'STARMALL_EOF'
+          <resources>
+              <string name="app_name">استارمال</string>
+          </resources>
+          STARMALL_EOF
+          cat > proj/app/src/main/res/values/styles.xml <<'STARMALL_EOF'
+          <resources>
+              <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
+                  <item name="android:windowBackground">@android:color/black</item>
+                  <item name="android:statusBarColor">#0B1220</item>
+                  <item name="android:navigationBarColor">#0B1220</item>
+                  <item name="android:colorBackground">#0B1220</item>
+              </style>
+          </resources>
+          STARMALL_EOF
+          cat > proj/app/src/main/res/xml/network_security_config.xml <<'STARMALL_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <!-- The StarMall server speaks plain http inside Tailscale / the store LAN. -->
+          <network-security-config>
+              <base-config cleartextTrafficPermitted="true" />
+          </network-security-config>
+          STARMALL_EOF
+          echo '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' | base64 -d > proj/app/src/main/res/drawable/ic_launcher.png
+      - name: Build
+        run: cd proj && gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StarMall-apk
+          path: proj/app/build/outputs/apk/debug/app-debug.apk
